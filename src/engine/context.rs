@@ -437,6 +437,8 @@ fn scalar_cmp(
     }
 }
 
+// Clone is cheap: Polars DataFrames share their column buffers.
+#[derive(Clone)]
 pub struct ExecutionContext {
     /// Loaded tables (Sales, Products, etc.)
     pub tables: HashMap<String, DataFrame>,

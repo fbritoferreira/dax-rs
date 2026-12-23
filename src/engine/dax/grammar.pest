@@ -10,7 +10,7 @@ query              = { SOI ~ _sp ~ define_block? ~ _sp ~ evaluate_statement+ ~ E
 define_block       = { ^"define" ~ _sp ~ definition+ }
 definition         = { measure_definition | var_definition }
 var_definition     = { ^"var"     ~ _sp ~ identifier ~ _sp ~ "=" ~ _sp ~ expr ~ _sp }
-measure_definition = { ^"measure" ~ _sp ~ identifier ~ _sp ~ "[" ~ _sp ~ identifier ~ _sp ~ "]" ~ _sp ~ "=" ~ _sp ~ expr ~ _sp }
+measure_definition = { ^"measure" ~ _sp ~ (quoted_name | identifier) ~ _sp ~ "[" ~ dax_name ~ "]" ~ _sp ~ "=" ~ _sp ~ expr ~ _sp }
 evaluate_statement = { ^"evaluate" ~ _sp ~ expr ~ (_sp ~ order_by_clause ~ (_sp ~ start_at_clause)?)? }
 order_by_clause    = { ^"order" ~ _sp ~ ^"by" ~ _sp ~ order_item ~ (_sp ~ "," ~ _sp ~ order_item)* }
 order_item         = { expr ~ (_sp ~ sort_dir)? }
@@ -84,6 +84,7 @@ literal = { number | string }
 
 number = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }
 
-string = @{ "\"" ~ (!"\"" ~ ANY)* ~ "\"" }
+// A doubled quote is DAX's only escape inside a string.
+string = @{ "\"" ~ ("\"\"" | !"\"" ~ ANY)* ~ "\"" }
 
 identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }

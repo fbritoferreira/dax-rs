@@ -312,6 +312,19 @@ impl Evaluator {
                                                 op, &mut new_fc, ctx, filter_ctx, row_ctx,
                                             )?;
                                         }
+                                        // KEEPFILTERS(NOT (col IN {...})), as CALCULATE accepts it bare.
+                                        BoundExprNode::UnaryOp(uop)
+                                            if matches!(uop.op, UnaryOperator::Not)
+                                                && matches!(&*uop.expr, BoundExprNode::BinaryOp(b) if matches!(b.op, BinaryOperator::In)) =>
+                                        {
+                                            let BoundExprNode::BinaryOp(inner) = *uop.expr else {
+                                                unreachable!("guard matched a BinaryOp")
+                                            };
+                                            Self::apply_predicate_filter_keep(
+                                                BoundBinaryOp { left: inner.left, right: inner.right, op: BinaryOperator::NotIn, dtype: inner.dtype },
+                                                &mut new_fc, ctx, filter_ctx, row_ctx,
+                                            )?;
+                                        }
                                         other => {
                                             let eval_fn = |expr: BoundExprNode,
                                                            fc: &FilterContext,
@@ -933,17 +946,37 @@ impl Evaluator {
             (Value::Series(s), Value::Blank) => match op {
                 BinaryOperator::Eq => Ok(Value::Series(s.is_null().into_series())),
                 BinaryOperator::Neq => Ok(Value::Series(s.is_not_null().into_series())),
+                BinaryOperator::Lt | BinaryOperator::Lte | BinaryOperator::Gt | BinaryOperator::Gte => {
+                    let zero = Self::blank_as(s.dtype());
+                    Self::eval_binary(Value::Series(s), zero, op)
+                }
                 _ => Ok(Value::Blank),
             },
             (Value::Blank, Value::Series(s)) => match op {
                 BinaryOperator::Eq => Ok(Value::Series(s.is_null().into_series())),
                 BinaryOperator::Neq => Ok(Value::Series(s.is_not_null().into_series())),
+                BinaryOperator::Lt | BinaryOperator::Lte | BinaryOperator::Gt | BinaryOperator::Gte => {
+                    let zero = Self::blank_as(s.dtype());
+                    Self::eval_binary(Value::Series(s), zero, op.flip())
+                }
                 _ => Ok(Value::Blank),
             },
 
             (lhs, rhs) => Err(DaxError::Type(format!(
                 "Type mismatch in binary operation: {lhs:?} {op:?} {rhs:?}"
             ))),
+        }
+    }
+
+    /// What BLANK compares as next to a column of this type: zero, the empty
+    /// string, FALSE, or DAX's blank date (30 Dec 1899).
+    fn blank_as(dtype: &DataType) -> Value {
+        match dtype {
+            DataType::String => Value::String(String::new()),
+            DataType::Boolean => Value::Boolean(false),
+            DataType::Datetime(_, _) | DataType::Date => Value::DateTime(-2_209_161_600_000),
+            DataType::Float32 | DataType::Float64 => Value::Number(0.0),
+            _ => Value::Integer(0),
         }
     }
 

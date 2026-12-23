@@ -53,18 +53,17 @@ fn parse_definition(pair: Pair<Rule>) -> DaxResult<Definition> {
                 .next()
                 .expect("measure_definition: missing table")
                 .as_str()
+                .trim_matches('\'')
                 .to_string();
             let name = inner
                 .next()
                 .expect("measure_definition: missing name")
                 .as_str()
                 .to_string();
-            let expr = build_ast(
-                inner
-                    .next()
-                    .expect("measure_definition: missing expression"),
-            )?;
-            Ok(Definition::Measure { table, name, expr: Box::new(expr) })
+            let expr_pair = inner.next().expect("measure_definition: missing expression");
+            let source = expr_pair.as_str().trim().to_string();
+            let expr = build_ast(expr_pair)?;
+            Ok(Definition::Measure { table, name, expr: Box::new(expr), source })
         }
         _ => unreachable!("Unexpected definition rule: {:?}", pair.as_rule()),
     }
@@ -232,7 +231,8 @@ fn parse_function_call(pair: Pair<Rule>) -> DaxResult<DaxExpr> {
         .next()
         .expect("Function name missing")
         .as_str()
-        .to_string();
+        // DAX function names are case-insensitive; the registry keys are upper case.
+        .to_ascii_uppercase();
     let mut args = Vec::new();
     if let Some(next) = inner.next() {
         match next.as_rule() {
@@ -299,8 +299,40 @@ fn parse_literal(pair: Pair<Rule>) -> DaxExpr {
         Rule::string => {
             let s = inner_pair.as_str();
             let stripped = &s[1..s.len() - 1];
-            DaxExpr::Literal(Literal::String(stripped.to_string()))
+            DaxExpr::Literal(Literal::String(stripped.replace("\"\"", "\"")))
         }
         _ => unreachable!("Unexpected literal rule: {:?}", inner_pair.as_rule()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn define_measure_on_a_quoted_table_with_spaces_in_its_name() {
+        let query = parse_query(
+            "DEFINE MEASURE 'Dim A_FPA'[NII QTD Actual] = [NII] EVALUATE ROW(\"x\", [NII QTD Actual])",
+        )
+        .expect("parses");
+        match &query.define[0] {
+            Definition::Measure { table, name, .. } => {
+                assert_eq!(table, "Dim A_FPA");
+                assert_eq!(name, "NII QTD Actual");
+            }
+            other => panic!("expected a measure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn function_names_are_case_insensitive() {
+        let expr = parse_expression("Divide(1, 2)").expect("parses");
+        assert!(matches!(expr, DaxExpr::FunctionCall { ref name, .. } if name == "DIVIDE"));
+    }
+
+    #[test]
+    fn doubled_quote_in_a_string_is_one_quote() {
+        let expr = parse_expression("\"say \"\"hi\"\"\"").expect("parses");
+        assert!(matches!(expr, DaxExpr::Literal(Literal::String(s)) if s == "say \"hi\""));
     }
 }
