@@ -341,21 +341,8 @@ async fn evaluate_dax(
             let tables: Vec<EvaluateTable> = results
                 .into_iter()
                 .map(|qr| {
-                    let n_cols = qr.columns.len();
-                    let n_rows = qr.rows.first().map(|c| c.len()).unwrap_or(0);
-                    let rows = (0..n_rows)
-                        .map(|ri| {
-                            (0..n_cols)
-                                .map(|ci| {
-                                    qr.rows
-                                        .get(ci)
-                                        .and_then(|col| col.get(ri))
-                                        .cloned()
-                                        .flatten()
-                                })
-                                .collect()
-                        })
-                        .collect();
+                    // QueryResult rows are already row-major, as the XMLA handler reads them.
+                    let rows = qr.rows;
                     EvaluateTable {
                         columns: qr
                             .columns

@@ -50,6 +50,8 @@ pub enum Definition {
         table: String,
         name: String,
         expr: Box<DaxExpr>,
+        /// The expression's DAX text, registered as a measure for the query.
+        source: String,
     },
 }
 

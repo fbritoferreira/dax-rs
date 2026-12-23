@@ -108,16 +108,35 @@ impl Engine {
     pub fn evaluate_query(&self, query_str: &str) -> DaxResult<Vec<Value>> {
         let query = parse_query(query_str)?;
 
+        // DEFINE MEASURE adds (or overrides) a measure for this query only. It
+        // is evaluated wherever it is referenced, in that filter context, like
+        // a model measure; evaluating it once up front as a VAR would give
+        // every row the grand total.
+        let mut query_measures = Vec::new();
+        let mut vars = Vec::new();
+        for def in query.define {
+            match def {
+                Definition::Var { name, expr } => vars.push((name, expr)),
+                Definition::Measure { name, source, .. } => query_measures.push((name, source)),
+            }
+        }
+        let scoped;
+        let ctx = if query_measures.is_empty() {
+            &self.ctx
+        } else {
+            let mut c = self.ctx.clone();
+            c.catalog.measures.extend(query_measures);
+            c.resolved_measures = measure_resolver::resolve(&c)?;
+            scoped = c;
+            &scoped
+        };
+
         let mut var_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut base_rc = RowContext::new();
-        for def in query.define {
-            let (name, expr) = match def {
-                Definition::Var { name, expr } => (name, expr),
-                Definition::Measure { name, expr, .. } => (name, expr),
-            };
+        for (name, expr) in vars {
             let bound =
-                build_expression(*expr).and_then(|ir| bind_with_vars(ir, &self.ctx, &var_names))?;
-            let value = Evaluator::eval(bound, &self.ctx, &FilterContext::new(), &base_rc)?;
+                build_expression(*expr).and_then(|ir| bind_with_vars(ir, ctx, &var_names))?;
+            let value = Evaluator::eval(bound, ctx, &FilterContext::new(), &base_rc)?;
             base_rc = base_rc.with_var(name.clone(), value);
             var_names.insert(name);
         }
@@ -131,8 +150,8 @@ impl Engine {
         let mut results = Vec::with_capacity(query.statements.len());
         for stmt in query.statements {
             let bound_ir = build_expression(*stmt.expr)
-                .and_then(|ir| bind_with_vars(ir, &self.ctx, &var_names))?;
-            let value = Evaluator::eval(bound_ir, &self.ctx, &FilterContext::new(), &base_rc)?;
+                .and_then(|ir| bind_with_vars(ir, ctx, &var_names))?;
+            let value = Evaluator::eval(bound_ir, ctx, &FilterContext::new(), &base_rc)?;
 
             let value = if stmt.order_by.is_empty() {
                 value
@@ -155,5 +174,50 @@ impl Engine {
             &FilterContext::new(),
             &RowContext::new(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polars::prelude::{df, ParquetWriter};
+
+    #[test]
+    fn define_measure_is_evaluated_per_row_not_once() {
+        let dir = "target/test_define_measure";
+        std::fs::create_dir_all(dir).expect("dir");
+        let mut sales = df!("Region" => ["east", "east", "west"], "Amount" => [1.0, 2.0, 10.0]).expect("df");
+        ParquetWriter::new(std::fs::File::create(format!("{dir}/sales.parquet")).expect("file"))
+            .finish(&mut sales)
+            .expect("parquet");
+        let model = format!(
+            r#"{{"name":"M","tables":[{{"name":"Sales","dataSource":"{dir}/sales.parquet",
+               "columns":[{{"name":"Region","dataType":"string"}},{{"name":"Amount","dataType":"double"}}],
+               "measures":[{{"name":"Total","expression":"SUM(Sales[Amount])"}}]}}],"relationships":[]}}"#
+        );
+        std::fs::write(format!("{dir}/model.json"), model).expect("model");
+        let engine = Engine::from_tmsl_file(&format!("{dir}/model.json")).expect("engine");
+
+        let results = engine
+            .evaluate_query(
+                "DEFINE MEASURE 'Sales'[Doubled] = [Total] * 2 \
+                 EVALUATE SUMMARIZECOLUMNS(Sales[Region], \"d\", [Doubled])",
+            )
+            .expect("query");
+        let Value::Table(_, df) = &results[0] else { panic!("expected a table") };
+        let doubled: Vec<f64> = df.column("d").or_else(|_| df.column("[d]")).expect("col").f64().expect("f64").into_no_null_iter().collect();
+        let region = df
+            .column("Sales[Region]")
+            .or_else(|_| df.column("'Sales'[Region]"))
+            .expect("region col")
+            .str()
+            .expect("str")
+            .clone();
+        let regions: Vec<String> = (0..region.len())
+            .map(|i| region.get(i).expect("region").to_string())
+            .collect();
+        let mut pairs: Vec<_> = regions.into_iter().zip(doubled).collect();
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(pairs, vec![("east".to_string(), 6.0), ("west".to_string(), 20.0)]);
     }
 }
